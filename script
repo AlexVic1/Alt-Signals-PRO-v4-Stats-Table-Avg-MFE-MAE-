@@ -1,0 +1,323 @@
+//@version=5
+indicator("Alt Signals PRO v4 + Stats Table (Avg MFE/MAE) [White Table] | SHORT+ added", overlay=true, max_labels_count=500)
+
+//==================== Inputs ====================
+leftBars   = input.int(3, "Pivot Left bars", minval=1, maxval=20)
+rightBars  = input.int(3, "Pivot Right bars", minval=1, maxval=20)
+
+emaLen     = input.int(21, "EMA", minval=1)
+atrLen     = input.int(14, "ATR length", minval=1)
+
+showEMA    = input.bool(true, "Plot EMA?")
+showVWAP   = input.bool(true, "Plot VWAP?")
+useVWAP    = input.bool(false, "Use VWAP filter for TOP/BOT?")
+
+// ---- Reversal TOP/BOT tuning
+rsiLen     = input.int(14, "RSI length", minval=2)
+rsiOB      = input.int(65, "TOP RSI (>=)", minval=50, maxval=95)
+rsiOS      = input.int(35, "BOT RSI (<=)", minval=5,  maxval=50)
+
+stretchATR = input.float(1.2, "Stretch ATR (for TOP/BOT)", step=0.1)
+useStretchForBOT = input.bool(false, "Require stretch for BOT? (less BOT signals)")
+useStretchForTOP = input.bool(true,  "Require stretch for TOP? (recommended)")
+
+// ---- Trend strength (ADX manual)
+useADXFilter    = input.bool(true, "Use ADX filter?")
+adxLen          = input.int(14, "ADX Length", minval=2)
+adxMinStrong    = input.float(20.0, "ADX Min (trend/quality)", step=0.5)
+
+// ---- EMA slope
+emaSlopeLen     = input.int(5, "EMA slope lookback", minval=1, maxval=30)
+emaSlopeMinPct  = input.float(0.03, "Min EMA slope (%) for continuation", step=0.01)
+
+// ---- MACD momentum
+useMACD         = input.bool(true, "Use MACD momentum filter?")
+macdFast        = input.int(12, "MACD Fast", minval=1)
+macdSlow        = input.int(26, "MACD Slow", minval=1)
+macdSig         = input.int(9,  "MACD Signal", minval=1)
+
+// ---- LONG+ breakout
+enableLongPlus  = input.bool(true, "Enable LONG+ breakout?")
+breakoutLen     = input.int(5, "Breakout lookback", minval=2, maxval=50)
+cooldownLong    = input.int(10, "Cooldown LONG+ (bars)", minval=0, maxval=200)
+
+// ---- SHORT+ breakdown (NEW)
+enableShortPlus = input.bool(true, "Enable SHORT+ breakdown?")
+breakdownLen    = input.int(5, "Breakdown lookback", minval=2, maxval=50)
+cooldownShort   = input.int(10, "Cooldown SHORT+ (bars)", minval=0, maxval=200)
+
+//==================== STATS Inputs ====================
+lookAheadBars = input.int(24, "STATS: Lookahead bars after signal", minval=5, maxval=500)
+maxSamples    = input.int(500, "STATS: Max samples per signal", minval=50, maxval=5000)
+showTable     = input.bool(true, "STATS: Show table")
+tblPos        = input.string("Top Right", "STATS: Table position", options=["Top Right","Top Left","Bottom Right","Bottom Left"])
+
+//==================== Core ====================
+ema  = ta.ema(close, emaLen)
+atr  = ta.atr(atrLen)
+rsi  = ta.rsi(close, rsiLen)
+vwap = ta.vwap(hlc3)
+
+plot(showEMA  ? ema  : na, "EMA",  color=color.aqua,  linewidth=2)
+plot(showVWAP ? vwap : na, "VWAP", color=color.white, linewidth=2)
+
+//==================== ADX (Manual Wilder) ====================
+upMove   = high - high[1]
+downMove = low[1] - low
+
+plusDM  = (upMove > downMove and upMove > 0) ? upMove : 0.0
+minusDM = (downMove > upMove and downMove > 0) ? downMove : 0.0
+
+tr = ta.tr(true)
+
+smTR      = ta.rma(tr, adxLen)
+smPlusDM  = ta.rma(plusDM, adxLen)
+smMinusDM = ta.rma(minusDM, adxLen)
+
+plusDI  = (smTR == 0) ? 0 : 100 * (smPlusDM / smTR)
+minusDI = (smTR == 0) ? 0 : 100 * (smMinusDM / smTR)
+
+dx  = (plusDI + minusDI == 0) ? 0 : 100 * math.abs(plusDI - minusDI) / (plusDI + minusDI)
+adx = ta.rma(dx, adxLen)
+
+adxOk = (not useADXFilter) or (adx >= adxMinStrong)
+
+//==================== EMA slope ====================
+emaSlopePct   = (ema - ema[emaSlopeLen]) / ema[emaSlopeLen] * 100.0
+upSlopeOk     = emaSlopePct >= emaSlopeMinPct
+dnSlopeOk     = emaSlopePct <= -emaSlopeMinPct
+
+//==================== MACD ====================
+[macdLine, sigLine, hist] = ta.macd(close, macdFast, macdSlow, macdSig)
+momOkLong  = not useMACD or (hist > 0 and hist >= hist[1])
+momOkShort = not useMACD or (hist < 0 and hist <= hist[1])
+
+//==================== VWAP filters (TOP/BOT only) ====================
+topVWAP_ok    = not useVWAP or close[rightBars] > vwap[rightBars]
+bottomVWAP_ok = not useVWAP or close[rightBars] < vwap[rightBars]
+
+//==================== Stretch ====================
+stretchUp   = (high - ema) >= (atr * stretchATR)
+stretchDown = (ema - low)  >= (atr * stretchATR)
+
+//==================== Pivots ====================
+ph = ta.pivothigh(high, leftBars, rightBars)
+pl = ta.pivotlow(low,  leftBars, rightBars)
+
+//==================== TOP/BOT ====================
+topRSI_ok    = rsi[rightBars] >= rsiOB
+botRSI_ok    = rsi[rightBars] <= rsiOS
+
+topStretch_ok = not useStretchForTOP or stretchUp[rightBars]
+botStretch_ok = not useStretchForBOT or stretchDown[rightBars]
+
+// suppress TOP inside strong uptrend (avoid wrong shorts)
+pivotStrongUp = (close[rightBars] > ema[rightBars]) and upSlopeOk[rightBars] and adxOk[rightBars] and momOkLong[rightBars]
+// suppress BOT inside strong downtrend (avoid wrong longs)
+pivotStrongDn = (close[rightBars] < ema[rightBars]) and dnSlopeOk[rightBars] and adxOk[rightBars] and momOkShort[rightBars]
+
+topSignalRaw    = not na(ph) and topRSI_ok and topStretch_ok and topVWAP_ok
+topSignal       = topSignalRaw and not pivotStrongUp
+
+bottomSignalRaw = not na(pl) and botRSI_ok and botStretch_ok and bottomVWAP_ok
+bottomSignal    = bottomSignalRaw and not pivotStrongDn
+
+//==================== LONG+ breakout ====================
+recentHigh = ta.highest(high, breakoutLen)[1]
+inUpCont   = close > ema and upSlopeOk and adxOk and momOkLong
+
+var int lastLongBar = na
+longCooldownOk = na(lastLongBar) or (bar_index - lastLongBar > cooldownLong)
+
+longPlus = enableLongPlus and inUpCont and close > recentHigh and longCooldownOk
+if longPlus
+    lastLongBar := bar_index
+
+//==================== SHORT+ breakdown ====================
+recentLow = ta.lowest(low, breakdownLen)[1]
+inDnCont  = close < ema and dnSlopeOk and adxOk and momOkShort
+
+var int lastShortBar = na
+shortCooldownOk = na(lastShortBar) or (bar_index - lastShortBar > cooldownShort)
+
+shortPlus = enableShortPlus and inDnCont and close < recentLow and shortCooldownOk
+if shortPlus
+    lastShortBar := bar_index
+
+//==================== Plot ====================
+plotshape(topSignal,    title="TOP", style=shape.triangledown, location=location.abovebar, color=color.red,  text="TOP", size=size.small, offset=-rightBars)
+plotshape(bottomSignal, title="BOT", style=shape.triangleup,   location=location.belowbar, color=color.lime, text="BOT", size=size.small, offset=-rightBars)
+
+plotshape(longPlus,  title="LONG+",  style=shape.labelup,   location=location.belowbar, color=color.new(color.lime, 0), text="LONG+",  size=size.tiny)
+plotshape(shortPlus, title="SHORT+", style=shape.labeldown, location=location.abovebar, color=color.new(color.red,  0), text="SHORT+", size=size.tiny)
+
+//==================== Alerts ====================
+alertcondition(topSignal,    title="TOP",    message="TOP")
+alertcondition(bottomSignal, title="BOT",    message="BOT")
+alertcondition(longPlus,     title="LONG+",  message="LONG+")
+alertcondition(shortPlus,    title="SHORT+", message="SHORT+")
+
+// ---- Combined alert for TOP OR BOT
+topOrBot = topSignal or bottomSignal
+alertcondition(topOrBot, title="TOP/BOT (Combined)", message="TOP or BOT signal")
+
+//====================================================================
+//==================== STATS ENGINE (Avg MFE/MAE) ====================
+//====================================================================
+
+// Pivot signals appear after rightBars, so shift them back to start stats at pivot bar.
+topStats = rightBars > 0 ? topSignal[rightBars] : topSignal
+botStats = rightBars > 0 ? bottomSignal[rightBars] : bottomSignal
+
+// LONG+/SHORT+ are real-time, no offset needed
+longStats  = longPlus
+shortStats = shortPlus
+
+// Active arrays
+var float[] a_entry   = array.new_float()
+var float[] a_maxHigh = array.new_float()
+var float[] a_minLow  = array.new_float()
+var int[]   a_left    = array.new_int()
+var int[]   a_dir     = array.new_int()  //  1 long, -1 short
+var int[]   a_type    = array.new_int()  //  0 BOT, 1 TOP, 2 LONG+, 3 SHORT+
+
+// Result arrays
+var float[] bot_mfe = array.new_float()
+var float[] bot_mae = array.new_float()
+var float[] top_mfe = array.new_float()
+var float[] top_mae = array.new_float()
+var float[] lng_mfe = array.new_float()
+var float[] lng_mae = array.new_float()
+var float[] sht_mfe = array.new_float()
+var float[] sht_mae = array.new_float()
+
+f_push(float[] _arr, float _val) =>
+    array.push(_arr, _val)
+    if array.size(_arr) > maxSamples
+        array.shift(_arr)
+
+f_avg(float[] _arr) =>
+    int n = array.size(_arr)
+    if n == 0
+        na
+    else
+        float s = 0.0
+        for j = 0 to n - 1
+            s += array.get(_arr, j)
+        s / n
+
+f_add_active(int _type, int _dir) =>
+    array.push(a_entry, close)
+    array.push(a_maxHigh, high)
+    array.push(a_minLow, low)
+    array.push(a_left, lookAheadBars) // Bars forward for MFE/MAE calc
+    array.push(a_dir, _dir)
+    array.push(a_type, _type)
+
+// Add active signals
+if botStats
+    f_add_active(0, 1)
+if topStats
+    f_add_active(1, -1)
+if longStats
+    f_add_active(2, 1)
+if shortStats
+    f_add_active(3, -1)
+
+// Update active each bar
+int nAct = array.size(a_entry)
+if nAct > 0
+    for k = 0 to nAct - 1
+        int i = nAct - 1 - k
+
+        float e  = array.get(a_entry, i)
+        float mh = array.get(a_maxHigh, i)
+        float ml = array.get(a_minLow, i)
+        int   l  = array.get(a_left, i)
+        int   d  = array.get(a_dir, i)
+        int   tp = array.get(a_type, i)
+
+        mh := math.max(mh, high)
+        ml := math.min(ml, low)
+        l  -= 1
+
+        array.set(a_maxHigh, i, mh)
+        array.set(a_minLow,  i, ml)
+        array.set(a_left,    i, l)
+
+        if l <= 0
+            float favPct = na
+            float advPct = na
+
+            if d == 1
+                // Long-type: favorable up, adverse down
+                favPct := ((mh - e) / e) * 100.0
+                advPct := ((e - ml) / e) * 100.0
+            else
+                // Short-type: favorable down, adverse up
+                favPct := ((e - ml) / e) * 100.0
+                advPct := ((mh - e) / e) * 100.0
+
+            if tp == 0
+                f_push(bot_mfe, favPct), f_push(bot_mae, advPct)
+            else if tp == 1
+                f_push(top_mfe, favPct), f_push(top_mae, advPct)
+            else if tp == 2
+                f_push(lng_mfe, favPct), f_push(lng_mae, advPct)
+            else
+                f_push(sht_mfe, favPct), f_push(sht_mae, advPct)
+
+            array.remove(a_entry, i)
+            array.remove(a_maxHigh, i)
+            array.remove(a_minLow, i)
+            array.remove(a_left, i)
+            array.remove(a_dir, i)
+            array.remove(a_type, i)
+
+//==================== STATS Table (WHITE, BOLD LOOK) ====================
+tableText    = color.white
+bgHeader     = color.new(color.black, 0)
+bgRow        = color.new(color.black, 78)
+txtSizeHdr   = size.large
+txtSizeRow   = size.large
+
+pos =
+     tblPos == "Top Right"    ? position.top_right :
+     tblPos == "Top Left"     ? position.top_left :
+     tblPos == "Bottom Right" ? position.bottom_right :
+                               position.bottom_left
+
+var table t = table.new(pos, 4, 5, border_width=1)
+
+fmt(_v) => na(_v) ? "-" : str.tostring(_v, "#.##")
+
+if barstate.islast and showTable
+    // header
+    table.cell(t, 0, 0, "Signal",   text_color=tableText, bgcolor=bgHeader, text_size=txtSizeHdr)
+    table.cell(t, 1, 0, "Samples",  text_color=tableText, bgcolor=bgHeader, text_size=txtSizeHdr)
+    table.cell(t, 2, 0, "Avg MFE%", text_color=tableText, bgcolor=bgHeader, text_size=txtSizeHdr)
+    table.cell(t, 3, 0, "Avg MAE%", text_color=tableText, bgcolor=bgHeader, text_size=txtSizeHdr)
+
+    // BOT
+    table.cell(t, 0, 1, "BOT", text_color=tableText, bgcolor=bgRow, text_size=txtSizeRow)
+    table.cell(t, 1, 1, str.tostring(array.size(bot_mfe)), text_color=tableText, bgcolor=bgRow, text_size=txtSizeRow)
+    table.cell(t, 2, 1, fmt(f_avg(bot_mfe)), text_color=tableText, bgcolor=bgRow, text_size=txtSizeRow)
+    table.cell(t, 3, 1, fmt(f_avg(bot_mae)), text_color=tableText, bgcolor=bgRow, text_size=txtSizeRow)
+
+    // TOP
+    table.cell(t, 0, 2, "TOP", text_color=tableText, bgcolor=bgRow, text_size=txtSizeRow)
+    table.cell(t, 1, 2, str.tostring(array.size(top_mfe)), text_color=tableText, bgcolor=bgRow, text_size=txtSizeRow)
+    table.cell(t, 2, 2, fmt(f_avg(top_mfe)), text_color=tableText, bgcolor=bgRow, text_size=txtSizeRow)
+    table.cell(t, 3, 2, fmt(f_avg(top_mae)), text_color=tableText, bgcolor=bgRow, text_size=txtSizeRow)
+
+    // LONG+
+    table.cell(t, 0, 3, "LONG+", text_color=tableText, bgcolor=bgRow, text_size=txtSizeRow)
+    table.cell(t, 1, 3, str.tostring(array.size(lng_mfe)), text_color=tableText, bgcolor=bgRow, text_size=txtSizeRow)
+    table.cell(t, 2, 3, fmt(f_avg(lng_mfe)), text_color=tableText, bgcolor=bgRow, text_size=txtSizeRow)
+    table.cell(t, 3, 3, fmt(f_avg(lng_mae)), text_color=tableText, bgcolor=bgRow, text_size=txtSizeRow)
+
+    // SHORT+ (replaces DIP+)
+    table.cell(t, 0, 4, "SHORT+", text_color=tableText, bgcolor=bgRow, text_size=txtSizeRow)
+    table.cell(t, 1, 4, str.tostring(array.size(sht_mfe)), text_color=tableText, bgcolor=bgRow, text_size=txtSizeRow)
+    table.cell(t, 2, 4, fmt(f_avg(sht_mfe)), text_color=tableText, bgcolor=bgRow, text_size=txtSizeRow)
+    table.cell(t, 3, 4, fmt(f_avg(sht_mae)), text_color=tableText, bgcolor=bgRow, text_size=txtSizeRow)
